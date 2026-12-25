@@ -1,0 +1,24 @@
+[package]
+name = "straightwire"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A virtual audio device for macOS that follows a real device's clock and never alters a sample"
+license = "GPL-3.0-only"
+repository = "https://github.com/lucas-barake/straightwire"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "straightwire"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "allow"
