@@ -45,7 +45,7 @@ macOS has no way to hide a microphone from other apps. An app that was told to u
 
 ### If all sound hangs after installing
 
-On a Mac with macOS 27.2.1, every restart of coreaudiod made Apple's `AirPlayXPCHelper` register its AirPlay driver twice as many times as the restart before. The first few are harmless. By the tenth there were thousands, coreaudiod spent minutes working through them, and every app's audio waited. It matters when you install several times in a row. Rebooting clears it, and so does this, which ends any AirPlay session:
+On a Mac with macOS 27.2.1, every restart of coreaudiod made Apple's `AirPlayXPCHelper` register its AirPlay driver twice as many times as the restart before. The first few are harmless. By the tenth there were thousands, coreaudiod spent minutes working through them, and every app's audio waited. It matters when you install several times in a row. This resets the count and ends any AirPlay session. Sound took about two more minutes to return for programs that were already waiting:
 
 ```sh
 sudo killall -9 AirPlayXPCHelper
