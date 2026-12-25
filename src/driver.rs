@@ -6,14 +6,14 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use crate::clock::{Clock, PERIOD_FRAMES};
 use crate::ffi::*;
-use crate::ring::{Frame, RING_FRAMES, Ring};
+use crate::ring::{Counters, Frame, RING_FRAMES, Ring};
 
 pub const DEVICE_UID: &str = "Straightwire_UID";
-pub const DEVICE_NAME: &str = "Straightwire";
+const DEVICE_NAME: &str = "Straightwire";
 const BUNDLE_ID: &str = "dev.lucasbarake.straightwire";
 const MANUFACTURER: &str = "Straightwire";
 
-pub const RATES: [f64; 6] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0];
+const RATES: [f64; 6] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0];
 
 /// Crystal oscillators stay well inside this. A larger correction means the
 /// measurement was wrong, not the clock.
@@ -213,11 +213,9 @@ fn device_property(address: &PropertyAddress) -> Option<Value> {
             Value::Text(format!("{seed} {} {} {}", at.sample, at.host, at.ticks_per_frame))
         }
         STRAIGHTWIRE_STATS => {
-            let stats = driver.ring.stats();
-            Value::Text(format!(
-                "{} {} {} {} {}",
-                stats.frames_written, stats.frames_read, stats.short_reads, stats.write_gaps, stats.late_writes
-            ))
+            let Counters { frames_written, frames_read, short_reads, write_gaps, late_writes } = &driver.ring.counters;
+            let counters = [frames_written, frames_read, short_reads, write_gaps, late_writes];
+            Value::Text(counters.map(|counter| counter.load(Relaxed).to_string()).join(" "))
         }
         _ => return None,
     })
@@ -509,7 +507,7 @@ unsafe extern "C" fn do_io_operation(
     0
 }
 
-static INTERFACE: DriverInterface = DriverInterface {
+static INTERFACE: &DriverInterface = &DriverInterface {
     reserved: std::ptr::null(),
     query_interface,
     add_ref: retain,
@@ -535,10 +533,6 @@ static INTERFACE: DriverInterface = DriverInterface {
     end_io_operation: io_operation_boundary,
 };
 
-struct Interface(*const DriverInterface);
-unsafe impl Sync for Interface {}
-static INTERFACE_REF: Interface = Interface(&INTERFACE);
-
 /// The factory named in the bundle's `Info.plist`.
 ///
 /// # Safety
@@ -549,5 +543,5 @@ pub unsafe extern "C" fn Straightwire_Create(_: *const c_void, plugin_type: CFTy
         return std::ptr::null();
     }
     LazyLock::force(&DRIVER);
-    (&raw const INTERFACE_REF.0).cast()
+    (&raw const INTERFACE).cast()
 }

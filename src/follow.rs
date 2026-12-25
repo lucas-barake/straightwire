@@ -80,7 +80,6 @@ impl Follower {
 mod tests {
     use super::*;
     use straightwire::clock::Clock;
-    use straightwire::driver::DEVICE_NAME;
 
     const TICKS: f64 = 24_000_000.0;
 
@@ -116,7 +115,7 @@ mod tests {
     fn stays_within_a_few_samples_for_a_whole_day() {
         for ppm in [-38.0, 120.0, 0.0] {
             let (scalar, worst) = run(ppm, 86_400);
-            assert!((scalar - (1.0 + ppm * 1e-6)).abs() < 5e-6, "{DEVICE_NAME} at {ppm} ppm ended at {scalar}");
+            assert!((scalar - (1.0 + ppm * 1e-6)).abs() < 5e-6, "{ppm} ppm ended at {scalar}");
             assert!(worst < 100e-6, "{ppm} ppm drifted {worst} s");
         }
     }

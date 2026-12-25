@@ -8,10 +8,6 @@ use std::sync::{Mutex, MutexGuard};
 use straightwire::driver::{DEVICE_UID, Straightwire_Create};
 use straightwire::ffi::*;
 
-unsafe extern "C" {
-    fn CFUUIDCreateFromUUIDBytes(allocator: *const c_void, bytes: Uuid) -> CFTypeRef;
-}
-
 const PLUGIN: u32 = 1;
 /// launchd, which stands in for the agent: a client that is not an ordinary app.
 const PRIVILEGED: i32 = 1;
@@ -423,9 +419,10 @@ fn only_the_agent_may_write_the_clock() {
     assert_ne!(unsafe { libc_getuid() }, 0, "this test plays an ordinary app");
     let app = std::process::id() as i32;
     REQUESTED.store(0, SeqCst);
+    // An idle clock still shows the last run's rate, so read it while running.
+    plugin.start();
     let before = plugin.text(device, selector::STRAIGHTWIRE_CLOCK);
     let rate_of = |text: &str| text.rsplit(' ').next().unwrap().to_owned();
-    plugin.start();
     let status = write_as(app, "192000 1.0005");
     let after = plugin.text(device, selector::STRAIGHTWIRE_CLOCK);
     plugin.stop();

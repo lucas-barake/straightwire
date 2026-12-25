@@ -35,7 +35,7 @@ scripts/install.sh --follow "<UID of your interface>" --default-input
 
 `--follow` names the device whose clock to match. Leave it out to use the current default input. Installing asks for an administrator password and restarts coreaudiod, so sound cuts out for a moment.
 
-With `--default-input` you cannot pick another default microphone while the agent runs, and apps that use the default hear silence when nothing is playing into Straightwire, such as when OBS is closed. To turn it off, run `scripts/install.sh` again without the option.
+With `--default-input` you cannot pick another default microphone while the agent runs, and apps that use the default hear silence when nothing is playing into Straightwire, such as when OBS is closed. To turn it off, run `scripts/install.sh --follow "<UID of your interface>"` without the option. It needs `--follow` because the default input is now Straightwire itself.
 
 In OBS, choose Straightwire under Settings, Audio, Advanced, Monitoring Device. Then set your mic to Monitor and Output in Advanced Audio Properties.
 

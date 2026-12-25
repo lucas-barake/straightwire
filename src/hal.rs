@@ -104,12 +104,17 @@ unsafe fn get<T: Copy>(object: ObjectId, address: PropertyAddress, mut value: T)
     Ok(value)
 }
 
+unsafe fn set<T: Copy>(object: ObjectId, address: PropertyAddress, value: T) -> Result<()> {
+    let size = size_of::<T>() as u32;
+    check(AudioObjectSetPropertyData(object, &address, 0, null(), size, (&raw const value).cast()))
+}
+
 pub fn text(object: ObjectId, selector: u32) -> Result<String> {
     unsafe {
         let value: CFStringRef = get(object, global(selector), null())?;
         let text = string_from_cf(value).unwrap_or_default();
         if !value.is_null() {
-            release(value);
+            CFRelease(value);
         }
         Ok(text)
     }
@@ -117,18 +122,11 @@ pub fn text(object: ObjectId, selector: u32) -> Result<String> {
 
 pub fn set_text(object: ObjectId, selector: u32, text: &str) -> Result<()> {
     let value = cfstring(text);
-    let status = unsafe {
-        AudioObjectSetPropertyData(
-            object,
-            &global(selector),
-            0,
-            null(),
-            size_of::<CFStringRef>() as u32,
-            (&raw const value).cast(),
-        )
-    };
-    unsafe { release(value) };
-    check(status)
+    unsafe {
+        let result = set(object, global(selector), value);
+        CFRelease(value);
+        result
+    }
 }
 
 pub fn number(object: ObjectId, selector: u32) -> Result<u32> {
@@ -166,8 +164,7 @@ pub fn find(uid: &str) -> Result<Option<ObjectId>> {
 }
 
 pub fn set_default_input(device: ObjectId) -> Result<()> {
-    let address = global(selector::DEFAULT_INPUT);
-    check(unsafe { AudioObjectSetPropertyData(SYSTEM, &address, 0, null(), 4, (&raw const device).cast()) })
+    unsafe { set(SYSTEM, global(selector::DEFAULT_INPUT), device) }
 }
 
 extern "C" fn notify(_: ObjectId, _: u32, _: *const PropertyAddress, context: *mut c_void) -> OSStatus {
@@ -221,23 +218,13 @@ pub struct RunningClock {
 
 impl RunningClock {
     pub fn start(device: ObjectId) -> Result<Self> {
-        let frames_per_callback = 4096u32;
         let mut id = null();
         check(unsafe { AudioDeviceCreateIOProcID(device, ignore, std::ptr::null_mut(), &mut id) })?;
         let clock = Self { device, id };
         clock.switch_streams_off(scope::INPUT)?;
         clock.switch_streams_off(scope::OUTPUT)?;
         // Only makes the callback rarer, so a device that refuses is still usable.
-        let _ = unsafe {
-            AudioObjectSetPropertyData(
-                device,
-                &global(selector::BUFFER_FRAMES),
-                0,
-                null(),
-                4,
-                (&raw const frames_per_callback).cast(),
-            )
-        };
+        let _ = unsafe { set(device, global(selector::BUFFER_FRAMES), 4096u32) };
         check(unsafe { AudioDeviceStart(device, id) })?;
         Ok(clock)
     }

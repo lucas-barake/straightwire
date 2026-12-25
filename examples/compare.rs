@@ -12,7 +12,6 @@ use straightwire::ffi::*;
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn CFUUIDCreateFromUUIDBytes(allocator: *const c_void, bytes: Uuid) -> CFTypeRef;
 }
 
 extern "C" fn properties_changed(_: HostRef, _: u32, _: u32, _: *const PropertyAddress) -> OSStatus {

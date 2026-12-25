@@ -20,7 +20,6 @@ unsafe extern "C" {
     fn CFBundleGetPlugIn(bundle: CFTypeRef) -> CFTypeRef;
     fn CFBundleLoadExecutableAndReturnError(bundle: CFTypeRef, error: *mut CFTypeRef) -> u8;
     fn CFShow(value: CFTypeRef);
-    fn CFUUIDCreateFromUUIDBytes(allocator: *const c_void, bytes: Uuid) -> CFTypeRef;
     fn CFPlugInFindFactoriesForPlugInTypeInPlugIn(plugin_type: CFTypeRef, plugin: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetCount(array: CFTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;

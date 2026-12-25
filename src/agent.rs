@@ -3,7 +3,7 @@
 //! clocks every two seconds.
 
 use std::error::Error;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use straightwire::driver::DEVICE_UID;
@@ -34,12 +34,12 @@ struct Following {
     rates: (f64, f64),
     seed: u64,
     follower: Follower,
+    locked: bool,
 }
 
 struct Agent {
     options: Options,
     changed: Sender<()>,
-    ticks_per_second: f64,
     cable: Option<Cable>,
     following: Option<Following>,
 }
@@ -59,7 +59,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let _devices = Watch::new(hal::SYSTEM, selector::DEVICES, changed.clone())?;
     let _input = Watch::new(hal::SYSTEM, selector::DEFAULT_INPUT, changed.clone())?;
 
-    let mut agent = Agent { options, changed, ticks_per_second: host_ticks_per_second(), cable: None, following: None };
+    let mut agent = Agent { options, changed, cable: None, following: None };
     let mut last_error = None;
     loop {
         let error = agent.update().err().map(|error| error.to_string());
@@ -72,21 +72,22 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             eprintln!("{error}");
         }
         let tick = agent.following.is_some() || error.is_some();
-        last_error = error;
-        if !wait(&changes, tick) {
-            return Ok(());
+        // Starting the clock again always succeeds at first, so only a lock shows
+        // that the last failure is over.
+        if error.is_some() || agent.following.as_ref().is_none_or(|f| f.locked) {
+            last_error = error;
         }
+        wait(&changes, tick);
     }
 }
 
-fn wait(changes: &Receiver<()>, tick: bool) -> bool {
-    let received = if tick {
-        changes.recv_timeout(COMPARE_EVERY)
+fn wait(changes: &Receiver<()>, tick: bool) {
+    if tick {
+        let _ = changes.recv_timeout(COMPARE_EVERY);
     } else {
-        changes.recv().map_err(|_| RecvTimeoutError::Disconnected)
-    };
+        changes.recv().expect("the agent keeps a sender");
+    }
     while changes.try_recv().is_ok() {}
-    received != Err(RecvTimeoutError::Disconnected)
 }
 
 impl Agent {
@@ -143,6 +144,7 @@ impl Agent {
                 rates,
                 seed,
                 follower: Follower::new(rates.0, rates.1),
+                locked: false,
             },
         };
         // The source's clock cannot be read until its first buffer has gone by.
@@ -155,19 +157,23 @@ impl Agent {
         if let Ok((source_frames, now)) = time {
             following.last_read = Instant::now();
             let reading = Reading {
-                host_seconds: now as f64 / self.ticks_per_second,
+                host_seconds: now as f64 / host_ticks_per_second(),
                 source_frames,
                 cable_frames: sample + (now as f64 - host as f64) / ticks_per_frame,
             };
             match following.follower.step(reading) {
                 Step::Locked { scalar, error_seconds } => {
                     hal::set_text(device, selector::STRAIGHTWIRE_CLOCK, &format!("{} {scalar}", rates.0))?;
+                    if !following.locked {
+                        following.locked = true;
+                        eprintln!("following {}", self.options.follow);
+                    }
                     if std::env::var_os("STRAIGHTWIRE_TRACE").is_some() {
                         eprintln!("{:+.2} ppm, {:+.1} us apart", (scalar - 1.0) * 1e6, error_seconds * 1e6);
                     }
                 }
                 Step::TooSoon => {}
-                Step::Relocked => eprintln!("following {}", self.options.follow),
+                Step::Relocked => following.locked = false,
             }
         }
         self.following = Some(following);
@@ -184,7 +190,7 @@ mod tests {
     fn agent() -> (Agent, Receiver<()>) {
         let (changed, changes) = channel();
         let options = Options { follow: fake::SOURCE_UID.into(), default_input: true };
-        (Agent { options, changed, ticks_per_second: host_ticks_per_second(), cable: None, following: None }, changes)
+        (Agent { options, changed, cable: None, following: None }, changes)
     }
 
     #[test]
@@ -218,5 +224,44 @@ mod tests {
         sleep(COMPARE_EVERY);
         agent.update().unwrap();
         assert!(fake::with(|f| f.scalars.last().is_some_and(|s| (s - 1.0).abs() < 100e-6)));
+    }
+
+    /// Runs the whole agent for 20 s in its own process and returns its log.
+    fn log_of(case: &str) -> Vec<String> {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "agent::tests::agent_process", "--ignored", "--nocapture"])
+            .env("STRAIGHTWIRE_TEST_CASE", case)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stderr).unwrap().lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    #[ignore = "started by the log tests"]
+    fn agent_process() {
+        let case = std::env::var("STRAIGHTWIRE_TEST_CASE").unwrap();
+        fake::with(|f| {
+            f.stopped = case == "unreadable";
+            f.refuses_clock = case == "refused";
+        });
+        std::thread::spawn(|| run(Options { follow: fake::SOURCE_UID.into(), default_input: false }).unwrap());
+        sleep(Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_failure_that_lasts_is_logged_once() {
+        std::thread::scope(|scope| {
+            for (case, message) in
+                [("unreadable", "source stopped reporting its clock"), ("refused", "CoreAudio error 'nope'")]
+            {
+                scope.spawn(move || {
+                    let log = log_of(case);
+                    assert_eq!(log.iter().filter(|line| line.contains(message)).count(), 1, "{case}: {log:#?}");
+                    assert!(!log.iter().any(|line| line.starts_with("following")), "{case}: {log:#?}");
+                });
+            }
+            assert_eq!(log_of("healthy"), ["following source"]);
+        });
     }
 }

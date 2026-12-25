@@ -16,25 +16,16 @@ fn unpack(bits: u64) -> Frame {
     [f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32)]
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Stats {
-    pub frames_written: u64,
-    pub frames_read: u64,
-    /// Reads that found only the first part of their block written.
-    pub short_reads: u64,
-    /// Times the writer skipped ahead and left frames that were never written.
-    pub write_gaps: u64,
-    /// Blocks written after a reader had already played silence in their place.
-    pub late_writes: u64,
-}
-
 #[derive(Default)]
-struct Counters {
-    frames_written: AtomicU64,
-    frames_read: AtomicU64,
-    short_reads: AtomicU64,
-    write_gaps: AtomicU64,
-    late_writes: AtomicU64,
+pub struct Counters {
+    pub frames_written: AtomicU64,
+    pub frames_read: AtomicU64,
+    /// Reads that found only the first part of their block written.
+    pub short_reads: AtomicU64,
+    /// Times the writer skipped ahead and left frames that were never written.
+    pub write_gaps: AtomicU64,
+    /// Blocks written after a reader had already played silence in their place.
+    pub late_writes: AtomicU64,
 }
 
 pub struct Ring {
@@ -48,13 +39,7 @@ pub struct Ring {
     claimed_end: AtomicI64,
     /// The furthest any reader has got.
     read_end: AtomicI64,
-    counters: Counters,
-}
-
-impl Default for Ring {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub counters: Counters,
 }
 
 impl Ring {
@@ -150,16 +135,6 @@ impl Ring {
         }
         self.counters.frames_read.fetch_add(out.len() as u64, Relaxed);
     }
-
-    pub fn stats(&self) -> Stats {
-        Stats {
-            frames_written: self.counters.frames_written.load(Relaxed),
-            frames_read: self.counters.frames_read.load(Relaxed),
-            short_reads: self.counters.short_reads.load(Relaxed),
-            write_gaps: self.counters.write_gaps.load(Relaxed),
-            late_writes: self.counters.late_writes.load(Relaxed),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -196,7 +171,7 @@ mod tests {
         let out = read(&ring, 0, 512);
         assert_eq!(out[..500], tone(0..500));
         assert!(out[500..].iter().all(|f| *f == [0.0; 2]));
-        assert_eq!(ring.stats().short_reads, 1);
+        assert_eq!(ring.counters.short_reads.load(Relaxed), 1);
 
         ring.write(500, &tone(500..1000));
         assert_eq!(read(&ring, 400, 512), tone(400..912));
@@ -207,15 +182,15 @@ mod tests {
         let ring = Ring::new();
         ring.write(0, &tone(0..512));
         read(&ring, 0, 512);
-        assert_eq!(ring.stats().late_writes, 0);
+        assert_eq!(ring.counters.late_writes.load(Relaxed), 0);
         read(&ring, 512, 512);
         ring.write(512, &tone(512..1024));
-        assert_eq!(ring.stats().late_writes, 1);
+        assert_eq!(ring.counters.late_writes.load(Relaxed), 1);
         ring.write(1024, &tone(1024..1536));
-        assert_eq!(ring.stats().late_writes, 1);
+        assert_eq!(ring.counters.late_writes.load(Relaxed), 1);
         ring.reset();
         ring.write(0, &tone(0..512));
-        assert_eq!(ring.stats().late_writes, 1);
+        assert_eq!(ring.counters.late_writes.load(Relaxed), 1);
     }
 
     #[test]

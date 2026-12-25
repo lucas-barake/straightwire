@@ -14,12 +14,15 @@ const NOT_RUNNING: OSStatus = fourcc(b"stop") as OSStatus;
 
 pub struct Fake {
     pub stopped: bool,
+    pub refuses_clock: bool,
     pub starts: u32,
     pub source_offset_seconds: f64,
     pub scalars: Vec<f64>,
 }
 
-static FAKE: Mutex<Fake> = Mutex::new(Fake { stopped: false, starts: 0, source_offset_seconds: 0.0, scalars: vec![] });
+const FRESH: Fake =
+    Fake { stopped: false, refuses_clock: false, starts: 0, source_offset_seconds: 0.0, scalars: vec![] };
+static FAKE: Mutex<Fake> = Mutex::new(FRESH);
 static ALONE: Mutex<()> = Mutex::new(());
 
 pub fn with<R>(f: impl FnOnce(&mut Fake) -> R) -> R {
@@ -28,7 +31,7 @@ pub fn with<R>(f: impl FnOnce(&mut Fake) -> R) -> R {
 
 pub fn reset() -> MutexGuard<'static, ()> {
     let alone = ALONE.lock().unwrap_or_else(|p| p.into_inner());
-    with(|f| *f = Fake { stopped: false, starts: 0, source_offset_seconds: 0.0, scalars: vec![] });
+    with(|f| *f = FRESH);
     alone
 }
 
@@ -93,6 +96,9 @@ unsafe extern "C" fn AudioObjectSetPropertyData(
     data: *const c_void,
 ) -> OSStatus {
     if (o, (*a).selector) == (CABLE, selector::STRAIGHTWIRE_CLOCK) {
+        if with(|f| f.refuses_clock) {
+            return error::ILLEGAL;
+        }
         let text = string_from_cf(*data.cast::<CFStringRef>()).unwrap();
         with(|f| f.scalars.push(text.split(' ').nth(1).unwrap().parse().unwrap()));
     }

@@ -292,9 +292,9 @@ unsafe extern "C" {
     fn CFStringGetCString(string: CFStringRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
     fn CFGetTypeID(value: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
-    fn CFRelease(value: CFTypeRef);
+    pub fn CFRelease(value: CFTypeRef);
     fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
-    fn CFUUIDCreateFromUUIDBytes(allocator: *const c_void, bytes: Uuid) -> CFTypeRef;
+    pub fn CFUUIDCreateFromUUIDBytes(allocator: *const c_void, bytes: Uuid) -> CFTypeRef;
 }
 
 unsafe extern "C" {
@@ -336,12 +336,6 @@ pub unsafe fn string_from_cf(value: CFTypeRef) -> Option<String> {
         return None;
     }
     CStr::from_ptr(buffer.as_ptr()).to_str().ok().map(str::to_owned)
-}
-
-/// # Safety
-/// `value` must be a CoreFoundation object the caller owns, and is not used again.
-pub unsafe fn release(value: CFTypeRef) {
-    CFRelease(value)
 }
 
 /// # Safety
