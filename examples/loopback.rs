@@ -150,7 +150,7 @@ fn find(uid: &str) -> ObjectId {
 
 fn run(uid: &str, buffer: u32, callback: Callback, seconds: u64) {
     let device = find(uid);
-    let address = PropertyAddress::new(fourcc(b"fsiz"), scope::GLOBAL);
+    let address = PropertyAddress::new(selector::BUFFER_FRAMES, scope::GLOBAL);
     unsafe {
         assert_eq!(AudioObjectSetPropertyData(device, &address, 0, null(), 4, (&raw const buffer).cast()), 0);
         let mut id = null();

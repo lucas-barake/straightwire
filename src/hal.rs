@@ -8,6 +8,16 @@ use straightwire::ffi::*;
 
 pub const SYSTEM: ObjectId = 1;
 
+type CallbackId = *const c_void;
+type Callback = extern "C" fn(
+    ObjectId,
+    *const TimeStamp,
+    *const c_void,
+    *const TimeStamp,
+    *mut c_void,
+    *const TimeStamp,
+    *mut c_void,
+) -> OSStatus;
 type Listener = extern "C" fn(ObjectId, u32, *const PropertyAddress, *mut c_void) -> OSStatus;
 
 #[link(name = "CoreAudio", kind = "framework")]
@@ -47,8 +57,15 @@ unsafe extern "C" {
         listener: Listener,
         context: *mut c_void,
     ) -> OSStatus;
-    fn AudioDeviceStart(device: ObjectId, callback: *const c_void) -> OSStatus;
-    fn AudioDeviceStop(device: ObjectId, callback: *const c_void) -> OSStatus;
+    fn AudioDeviceCreateIOProcID(
+        device: ObjectId,
+        callback: Callback,
+        context: *mut c_void,
+        id: *mut CallbackId,
+    ) -> OSStatus;
+    fn AudioDeviceDestroyIOProcID(device: ObjectId, id: CallbackId) -> OSStatus;
+    fn AudioDeviceStart(device: ObjectId, id: CallbackId) -> OSStatus;
+    fn AudioDeviceStop(device: ObjectId, id: CallbackId) -> OSStatus;
     fn AudioDeviceGetCurrentTime(device: ObjectId, time: *mut TimeStamp) -> OSStatus;
 }
 
@@ -178,16 +195,66 @@ impl Drop for Watch {
     }
 }
 
-/// Keeps a device's clock readable. No audio is captured or played, so this
-/// needs no microphone permission.
+extern "C" fn ignore(
+    _: ObjectId,
+    _: *const TimeStamp,
+    _: *const c_void,
+    _: *const TimeStamp,
+    _: *mut c_void,
+    _: *const TimeStamp,
+    _: *mut c_void,
+) -> OSStatus {
+    0
+}
+
+/// Keeps a device's clock readable without opening its microphone or its
+/// output. A device started with its streams on makes macOS list this process
+/// as using the microphone.
 pub struct RunningClock {
     device: ObjectId,
+    id: CallbackId,
 }
 
 impl RunningClock {
     pub fn start(device: ObjectId) -> Result<Self> {
-        check(unsafe { AudioDeviceStart(device, null()) })?;
-        Ok(Self { device })
+        let frames_per_callback = 4096u32;
+        let mut id = null();
+        check(unsafe { AudioDeviceCreateIOProcID(device, ignore, std::ptr::null_mut(), &mut id) })?;
+        let clock = Self { device, id };
+        clock.switch_streams_off(scope::INPUT)?;
+        clock.switch_streams_off(scope::OUTPUT)?;
+        // Only makes the callback rarer, so a device that refuses is still usable.
+        let _ = unsafe {
+            AudioObjectSetPropertyData(
+                device,
+                &global(selector::BUFFER_FRAMES),
+                0,
+                null(),
+                4,
+                (&raw const frames_per_callback).cast(),
+            )
+        };
+        check(unsafe { AudioDeviceStart(device, id) })?;
+        Ok(clock)
+    }
+
+    fn switch_streams_off(&self, scope: u32) -> Result<()> {
+        let address = PropertyAddress::new(selector::STREAM_USAGE, scope);
+        let mut size = 0;
+        // A device with only inputs or only outputs has no usage for the other.
+        if unsafe { AudioObjectGetPropertyDataSize(self.device, &address, 0, null(), &mut size) } != 0 {
+            return Ok(());
+        }
+        // An AudioHardwareIOProcStreamUsage: the callback, the number of
+        // streams, then a 32-bit switch for each.
+        let mut usage = vec![0u64; (size as usize).div_ceil(8).max(2)];
+        usage[0] = self.id as u64;
+        unsafe {
+            check(AudioObjectGetPropertyData(self.device, &address, 0, null(), &mut size, usage.as_mut_ptr().cast()))?;
+            let words = std::slice::from_raw_parts_mut(usage.as_mut_ptr().cast::<u32>(), usage.len() * 2);
+            words[3..].fill(0);
+            check(AudioObjectSetPropertyData(self.device, &address, 0, null(), size, usage.as_ptr().cast()))
+        }
     }
 
     /// The device's sample position and the host time it was at.
@@ -200,7 +267,10 @@ impl RunningClock {
 
 impl Drop for RunningClock {
     fn drop(&mut self) {
-        unsafe { AudioDeviceStop(self.device, null()) };
+        unsafe {
+            AudioDeviceStop(self.device, self.id);
+            AudioDeviceDestroyIOProcID(self.device, self.id);
+        }
     }
 }
 

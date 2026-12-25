@@ -60,6 +60,8 @@ pub mod selector {
     pub const VIRTUAL_FORMATS: u32 = fourcc(b"sfma");
     pub const PHYSICAL_FORMATS: u32 = fourcc(b"pfta");
     pub const DEFAULT_INPUT: u32 = fourcc(b"dIn ");
+    pub const BUFFER_FRAMES: u32 = fourcc(b"fsiz");
+    pub const STREAM_USAGE: u32 = fourcc(b"suse");
     pub const SERVICE_RESTARTED: u32 = fourcc(b"srst");
 
     /// Straightwire's own. Reads as `seed sample host_time ticks_per_frame`;

@@ -10,7 +10,7 @@ A virtual device has no hardware, so it normally counts time with the Mac's own 
 
 An app that reads the interface and plays into the virtual device is handed slightly fewer samples than the device asks for. Its buffer drains, runs dry, and you hear a hole. Then it fills up and starts draining again.
 
-Straightwire's agent compares the two clocks every two seconds and sets the virtual device to the interface's real speed, correcting any offset that has built up. Nothing is resampled. The device simply asks for samples at the rate they really arrive.
+Straightwire's agent compares the two clocks every two seconds and sets the virtual device to the interface's real speed, correcting any offset that has built up. It reads the interface's clock without opening its microphone, so it never shows up as an app using the mic. Nothing is resampled. The device simply asks for samples at the rate they really arrive.
 
 ## What else is different
 
