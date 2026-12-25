@@ -4,7 +4,7 @@
 
 use std::error::Error;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use straightwire::driver::DEVICE_UID;
 use straightwire::ffi::*;
@@ -13,6 +13,8 @@ use crate::follow::{Follower, Reading, Step};
 use crate::hal::{self, RunningClock, Watch};
 
 const COMPARE_EVERY: Duration = Duration::from_secs(2);
+/// Longer than any device takes to deliver its first buffer.
+const CLOCK_LOST_AFTER: Duration = Duration::from_secs(6);
 
 pub struct Options {
     /// The UID of the device whose clock is followed.
@@ -27,6 +29,7 @@ struct Cable {
 
 struct Following {
     clock: RunningClock,
+    last_read: Instant,
     source: ObjectId,
     rates: (f64, f64),
     seed: u64,
@@ -43,8 +46,6 @@ struct Agent {
 
 pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let (changed, changes) = channel();
-    let _devices = Watch::new(hal::SYSTEM, selector::DEVICES, changed.clone())?;
-    let _input = Watch::new(hal::SYSTEM, selector::DEFAULT_INPUT, changed.clone())?;
     // coreaudiod forgets every listener when it restarts. launchd starts the
     // agent again with fresh ones.
     let (restarted, restarts) = channel();
@@ -55,6 +56,8 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             std::process::exit(0);
         }
     });
+    let _devices = Watch::new(hal::SYSTEM, selector::DEVICES, changed.clone())?;
+    let _input = Watch::new(hal::SYSTEM, selector::DEFAULT_INPUT, changed.clone())?;
 
     let mut agent = Agent { options, changed, ticks_per_second: host_ticks_per_second(), cable: None, following: None };
     let mut last_error = None;
@@ -135,6 +138,7 @@ impl Agent {
             Some(following) => following,
             None => Following {
                 clock: RunningClock::start(source)?,
+                last_read: Instant::now(),
                 source,
                 rates,
                 seed,
@@ -142,7 +146,14 @@ impl Agent {
             },
         };
         // The source's clock cannot be read until its first buffer has gone by.
-        if let Ok((source_frames, now)) = following.clock.now() {
+        let time = following.clock.now();
+        if let Err(error) = time
+            && following.last_read.elapsed() >= CLOCK_LOST_AFTER
+        {
+            return Err(format!("{} stopped reporting its clock: {error}", self.options.follow).into());
+        }
+        if let Ok((source_frames, now)) = time {
+            following.last_read = Instant::now();
             let reading = Reading {
                 host_seconds: now as f64 / self.ticks_per_second,
                 source_frames,
@@ -155,10 +166,57 @@ impl Agent {
                         eprintln!("{:+.2} ppm, {:+.1} us apart", (scalar - 1.0) * 1e6, error_seconds * 1e6);
                     }
                 }
+                Step::TooSoon => {}
                 Step::Relocked => eprintln!("following {}", self.options.follow),
             }
         }
         self.following = Some(following);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake;
+    use std::thread::sleep;
+
+    fn agent() -> (Agent, Receiver<()>) {
+        let (changed, changes) = channel();
+        let options = Options { follow: fake::SOURCE_UID.into(), default_input: true };
+        (Agent { options, changed, ticks_per_second: host_ticks_per_second(), cable: None, following: None }, changes)
+    }
+
+    #[test]
+    fn a_source_clock_that_stops_is_started_again() {
+        let _alone = fake::reset();
+        let (mut agent, _changes) = agent();
+        agent.update().unwrap();
+        fake::with(|f| f.stopped = true);
+        let failed = (0..6).any(|_| {
+            sleep(COMPARE_EVERY);
+            agent.update().is_err()
+        });
+        assert!(failed, "the clock was unreadable for 12 s and nothing was reported");
+        agent.following = None;
+        agent.update().unwrap();
+        assert_eq!(fake::with(|f| f.starts), 2, "the clock was never started again");
+        assert_eq!(fake::with(|f| f.scalars.len()), 0);
+    }
+
+    #[test]
+    fn a_device_change_just_after_locking_does_not_push_a_wild_rate() {
+        let _alone = fake::reset();
+        let (mut agent, _changes) = agent();
+        agent.update().unwrap();
+        fake::with(|f| f.source_offset_seconds = 30e-6);
+        // Any change to the device list or the default input runs an update.
+        sleep(Duration::from_millis(10));
+        agent.update().unwrap();
+        let wild = fake::with(|f| f.scalars.iter().copied().find(|s| (s - 1.0).abs() > 100e-6));
+        assert_eq!(wild, None);
+        sleep(COMPARE_EVERY);
+        agent.update().unwrap();
+        assert!(fake::with(|f| f.scalars.last().is_some_and(|s| (s - 1.0).abs() < 100e-6)));
     }
 }

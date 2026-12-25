@@ -1,0 +1,12 @@
+#!/bin/bash
+# "compiles" the checked out VERSION into the target dir cargo would use
+[[ -n "${CARGO_FAIL:-}" ]] && { echo "compile error" >&2; exit 101; }
+t=${CARGO_TARGET_DIR:-target}; mkdir -p "$t/release"
+v=$(cat VERSION); echo "driver $v" > "$t/release/libstraightwire.dylib"
+cat > "$t/release/straightwire" <<X
+#!/bin/bash
+# $v
+[[ \$1 == devices ]] && printf '%s' "\$DEVICES"
+exit 0
+X
+chmod +x "$t/release/straightwire"

@@ -265,6 +265,14 @@ fn is_settable(object: ObjectId, address: &PropertyAddress) -> bool {
     )
 }
 
+/// Any app can reach every property, but only the agent, which runs as `nobody`,
+/// may steer a clock that all apps share.
+fn may_set_clock(client: i32) -> bool {
+    const ROOT: u32 = 0;
+    const NOBODY: u32 = -2i32 as u32;
+    client > 0 && matches!(process_user(client), Some(ROOT | NOBODY))
+}
+
 fn status(result: Result<(), OSStatus>) -> OSStatus {
     result.err().unwrap_or(0)
 }
@@ -329,7 +337,7 @@ unsafe extern "C" fn get_property_data(
 unsafe extern "C" fn set_property_data(
     _: DriverRef,
     object: ObjectId,
-    _: i32,
+    client: i32,
     address: *const PropertyAddress,
     _: u32,
     _: *const c_void,
@@ -343,6 +351,7 @@ unsafe extern "C" fn set_property_data(
         }
         match address.selector {
             selector::NOMINAL_RATE => DRIVER.accept_rate(read(size, data)?),
+            selector::STRAIGHTWIRE_CLOCK if !may_set_clock(client) => Err(error::ILLEGAL),
             selector::STRAIGHTWIRE_CLOCK => DRIVER.set_clock(&string_from_cf(read(size, data)?).ok_or(error::ILLEGAL)?),
             _ => {
                 let format: StreamFormat = read(size, data)?;
@@ -493,8 +502,8 @@ unsafe extern "C" fn do_io_operation(
     }
     let frames = std::slice::from_raw_parts_mut(buffer.cast::<Frame>(), frames as usize);
     match (stream, operation) {
-        (INPUT, OPERATION_READ_INPUT) => DRIVER.ring.read((*cycle).input_time.sample_time as i64, frames),
-        (OUTPUT, OPERATION_WRITE_MIX) => DRIVER.ring.write((*cycle).output_time.sample_time as i64, frames),
+        (INPUT, OPERATION_READ_INPUT) => DRIVER.ring.read((*cycle).input_time.sample_time.round() as i64, frames),
+        (OUTPUT, OPERATION_WRITE_MIX) => DRIVER.ring.write((*cycle).output_time.sample_time.round() as i64, frames),
         _ => return error::UNSUPPORTED,
     }
     0

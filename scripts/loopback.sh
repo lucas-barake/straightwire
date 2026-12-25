@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo build --release --example loopback
+CARGO_TARGET_DIR=target cargo build --release --example loopback
 app=build/StraightwireLoopback.app
 mkdir -p "$app/Contents/MacOS"
 cp target/release/examples/loopback "$app/Contents/MacOS/loopback"

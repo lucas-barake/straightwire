@@ -20,7 +20,7 @@ type Callback = extern "C" fn(
 ) -> OSStatus;
 type Listener = extern "C" fn(ObjectId, u32, *const PropertyAddress, *mut c_void) -> OSStatus;
 
-#[link(name = "CoreAudio", kind = "framework")]
+#[cfg_attr(not(test), link(name = "CoreAudio", kind = "framework"))]
 unsafe extern "C" {
     fn AudioObjectGetPropertyDataSize(
         object: ObjectId,
@@ -152,8 +152,12 @@ pub fn devices() -> Result<Vec<ObjectId>> {
 }
 
 pub fn has_input(device: ObjectId) -> bool {
+    has_streams(device, scope::INPUT)
+}
+
+fn has_streams(device: ObjectId, scope: u32) -> bool {
     let mut size = 0;
-    let address = PropertyAddress::new(selector::STREAMS, scope::INPUT);
+    let address = PropertyAddress::new(selector::STREAMS, scope);
     unsafe { AudioObjectGetPropertyDataSize(device, &address, 0, null(), &mut size) == 0 && size > 0 }
 }
 
@@ -241,10 +245,10 @@ impl RunningClock {
     fn switch_streams_off(&self, scope: u32) -> Result<()> {
         let address = PropertyAddress::new(selector::STREAM_USAGE, scope);
         let mut size = 0;
-        // A device with only inputs or only outputs has no usage for the other.
-        if unsafe { AudioObjectGetPropertyDataSize(self.device, &address, 0, null(), &mut size) } != 0 {
+        if !has_streams(self.device, scope) {
             return Ok(());
         }
+        check(unsafe { AudioObjectGetPropertyDataSize(self.device, &address, 0, null(), &mut size) })?;
         // An AudioHardwareIOProcStreamUsage: the callback, the number of
         // streams, then a 32-bit switch for each.
         let mut usage = vec![0u64; (size as usize).div_ceil(8).max(2)];

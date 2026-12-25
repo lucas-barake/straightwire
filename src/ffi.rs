@@ -300,6 +300,16 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn mach_absolute_time() -> u64;
     fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+}
+
+/// The effective user of a running process, from `proc_bsdshortinfo`.
+pub fn process_user(pid: i32) -> Option<u32> {
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    let mut info = [0u32; 16];
+    let size = size_of_val(&info) as i32;
+    let read = unsafe { proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    (read == size).then_some(info[9])
 }
 
 const UTF8: u32 = 0x0800_0100;

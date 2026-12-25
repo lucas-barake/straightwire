@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export MACOSX_DEPLOYMENT_TARGET=13.0
+export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=target
 cargo build --release --lib --bin straightwire
 
 bundle=build/Straightwire.driver

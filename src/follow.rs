@@ -7,6 +7,9 @@ use straightwire::driver::MAX_DEVIATION;
 /// How long a position error takes to be worked off.
 const SETTLE_SECONDS: f64 = 20.0;
 const HISTORY_SECONDS: f64 = 64.0;
+/// Readings jitter by tens of microseconds, which is a huge rate error over a
+/// few milliseconds.
+const SHORTEST_SECONDS: f64 = 1.0;
 
 /// Readings from both clocks at the same host time.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +31,7 @@ pub struct Follower {
 pub enum Step {
     Locked { scalar: f64, error_seconds: f64 },
     Relocked,
+    TooSoon,
 }
 
 impl Follower {
@@ -45,6 +49,9 @@ impl Follower {
         // A clock that restarted, or slept, is not where the last reading says.
         if elapsed <= 0.0 || source_jump.abs().max(cable_jump.abs()) > 0.002 + elapsed * MAX_DEVIATION {
             return self.relock(reading);
+        }
+        if elapsed < SHORTEST_SECONDS {
+            return Step::TooSoon;
         }
 
         self.readings.push_back(reading);

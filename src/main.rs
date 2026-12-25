@@ -1,4 +1,6 @@
 mod agent;
+#[cfg(test)]
+mod fake;
 mod follow;
 mod hal;
 
@@ -40,7 +42,7 @@ fn devices() -> Result<(), Box<dyn Error>> {
     let default = hal::default_input()?;
     for device in hal::devices()?.into_iter().filter(|device| hal::has_input(*device)) {
         let mark = if device == default { "*" } else { " " };
-        println!("{mark} {}  {}", hal::text(device, selector::UID)?, hal::text(device, selector::NAME)?);
+        println!("{mark} {}\t{}", hal::text(device, selector::UID)?, hal::text(device, selector::NAME)?);
     }
     Ok(())
 }

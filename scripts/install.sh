@@ -3,6 +3,7 @@
 #
 # Restarts coreaudiod, so everything playing or recording cuts out for a moment.
 set -euo pipefail
+umask 022
 cd "$(dirname "$0")/.."
 
 follow=
@@ -15,16 +16,22 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -d build/Straightwire.driver && -x build/straightwire ]] || scripts/build.sh
+scripts/build.sh
 
 if [[ -z "$follow" ]]; then
-    follow=$(build/straightwire devices | sed -n 's/^\* \(.*\)  .*$/\1/p')
+    follow=$(build/straightwire devices | sed -n $'s/^\\* \\([^\t]*\\)\t.*$/\\1/p')
     if [[ -z "$follow" || "$follow" == Straightwire_UID ]]; then
         echo "Say which microphone to keep in step with, using --follow:" >&2
         build/straightwire devices >&2
         exit 2
     fi
 fi
+if [[ "$follow" == Straightwire_UID || "$follow" == -* ]]; then
+    echo "--follow needs the UID of a real device, not $follow" >&2
+    exit 2
+fi
+build/straightwire devices | cut -c3- | cut -f1 | grep -Fx -- "$follow" >/dev/null ||
+    echo "warning: $follow is not connected, so its clock is not followed until it is" >&2
 
 # Lets a script supply the password through SUDO_ASKPASS.
 as_root() { sudo ${SUDO_ASKPASS:+-A} "$@"; }
@@ -35,12 +42,14 @@ driver=/Library/Audio/Plug-Ins/HAL/Straightwire.driver
 as_root rm -rf "$driver"
 as_root cp -R build/Straightwire.driver "$driver"
 as_root chown -R root:wheel "$driver"
+as_root chmod -R u=rwX,go=rX "$driver"
 as_root mkdir -p /usr/local/bin
 as_root install -o root -g wheel -m 755 build/straightwire /usr/local/bin/straightwire
+old=$(pgrep -x coreaudiod || true)
 as_root killall coreaudiod
 
 for _ in $(seq 1 30); do
-    /usr/local/bin/straightwire status >/dev/null 2>&1 && break
+    [[ "$(pgrep -x coreaudiod)" != "$old" ]] && /usr/local/bin/straightwire status >/dev/null 2>&1 && break
     sleep 0.5
 done
 /usr/local/bin/straightwire status >/dev/null

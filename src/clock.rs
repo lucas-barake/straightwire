@@ -45,11 +45,22 @@ struct Slot {
 
 const SLOTS: u64 = 4;
 
-/// Readers never wait: a slot is complete before `version` points at it, and is
+/// Readers never wait: a slot is complete before `state` points at it, and is
 /// not reused until three newer versions exist.
 pub struct Clock {
     slots: [Slot; SLOTS as usize],
-    version: AtomicU64,
+    /// The version in the upper half, and in the lower half the last period any
+    /// reader was given. In one word, so a rate change cannot be published over
+    /// a period handed out while its thread was off the CPU.
+    state: AtomicU64,
+}
+
+fn version(state: u64) -> u64 {
+    state >> 32
+}
+
+fn given(state: u64) -> u64 {
+    state & 0xffff_ffff
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,29 +78,31 @@ impl Timeline {
 
 impl Clock {
     pub fn new(now: u64, ticks_per_frame: f64) -> Self {
-        let clock = Self { slots: Default::default(), version: AtomicU64::new(0) };
+        let clock = Self { slots: Default::default(), state: AtomicU64::new(0) };
         clock.start(now, ticks_per_frame);
         clock
     }
 
-    fn load(&self) -> Timeline {
+    fn load(&self) -> (u64, Timeline) {
         loop {
-            let version = self.version.load(Acquire);
-            let words = self.slots[(version % SLOTS) as usize].words.each_ref().map(|w| w.load(Relaxed));
+            let state = self.state.load(Acquire);
+            let words = self.slots[(version(state) % SLOTS) as usize].words.each_ref().map(|w| w.load(Relaxed));
             fence(Acquire);
-            if self.version.load(Relaxed) == version {
+            if version(self.state.load(Relaxed)) == version(state) {
                 let [seed, sample, host, tpf, next_sample, next_host, next_tpf] = words;
-                return Timeline {
+                let timeline = Timeline {
                     current: Segment { sample, host, ticks_per_frame: f64::from_bits(tpf) },
                     next: Segment { sample: next_sample, host: next_host, ticks_per_frame: f64::from_bits(next_tpf) },
                     seed,
                 };
+                return (state, timeline);
             }
         }
     }
 
-    fn publish(&self, timeline: Timeline) {
-        let version = self.version.load(Relaxed) + 1;
+    /// Fills the slot after `state`'s and returns the state that points at it.
+    fn prepare(&self, state: u64, timeline: Timeline) -> u64 {
+        let version = version(state) + 1;
         let Timeline { current, next, seed } = timeline;
         let words = [
             seed,
@@ -104,28 +117,48 @@ impl Clock {
         for (slot, word) in self.slots[(version % SLOTS) as usize].words.iter().zip(words) {
             slot.store(word, Relaxed);
         }
-        self.version.store(version, Release);
+        version << 32
     }
 
     /// Starts a new timeline at sample zero. Callers must not run this or
     /// `set_rate` concurrently with each other.
     pub fn start(&self, now: u64, ticks_per_frame: f64) {
         let first = Segment { sample: 0, host: now, ticks_per_frame };
-        self.publish(Timeline { current: first, next: first, seed: self.load().seed + 1 });
+        let (state, timeline) = self.load();
+        let state = self.prepare(state, Timeline { current: first, next: first, seed: timeline.seed + 1 });
+        self.state.store(state, Release);
     }
 
     pub fn set_rate(&self, now: u64, ticks_per_frame: f64) {
-        let timeline = self.load();
-        let current = timeline.at(now);
-        let handover = if now >= timeline.next.host { current.boundary(now).nth(1) } else { timeline.next };
-        let next = Segment { ticks_per_frame, ..handover };
-        self.publish(Timeline { current, next, seed: timeline.seed });
+        loop {
+            let (state, timeline) = self.load();
+            let latest = timeline.at(now).boundary(now).sample.max(given(state) * PERIOD_FRAMES);
+            let (current, handover) = if latest >= timeline.next.sample {
+                (timeline.next, timeline.next.nth((latest - timeline.next.sample) / PERIOD_FRAMES + 1))
+            } else {
+                (timeline.current, timeline.next)
+            };
+            let next = Segment { ticks_per_frame, ..handover };
+            let new = self.prepare(state, Timeline { current, next, seed: timeline.seed }) | given(state);
+            if self.state.compare_exchange(state, new, Release, Relaxed).is_ok() {
+                return;
+            }
+        }
     }
 
     /// The latest period boundary and the timeline's seed.
     pub fn zero_timestamp(&self, now: u64) -> (Segment, u64) {
-        let timeline = self.load();
-        (timeline.at(now).boundary(now), timeline.seed)
+        loop {
+            let (state, timeline) = self.load();
+            let at = timeline.at(now).boundary(now);
+            let period = at.sample / PERIOD_FRAMES;
+            // Fails only when another thread moved the period or the rate on.
+            if period <= given(state)
+                || self.state.compare_exchange(state, version(state) << 32 | period, Release, Relaxed).is_ok()
+            {
+                return (at, timeline.seed);
+            }
+        }
     }
 }
 
@@ -176,6 +209,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_change_that_loses_the_cpu_never_changes_the_past() {
+        for (pending, periods) in (2..200).flat_map(|periods| [(false, periods), (true, periods)]) {
+            let clock = Clock::new(0, TPF);
+            if pending {
+                clock.set_rate(5, TPF * 0.99991);
+            }
+            let now = periods * PERIOD + 5;
+            let given = clock.zero_timestamp(now).0;
+            clock.set_rate(PERIOD - 1000, TPF * 1.0001);
+            let again = clock.zero_timestamp(now).0;
+            assert_eq!((again.sample, again.host), (given.sample, given.host));
+        }
+    }
+
+    #[test]
     fn every_start_has_a_new_seed() {
         let clock = Clock::new(0, TPF);
         let first = clock.zero_timestamp(0).1;
@@ -192,7 +240,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !done.load(Relaxed) {
-                    let timeline = clock.load();
+                    let (_, timeline) = clock.load();
                     assert_eq!(timeline.current.sample, timeline.seed - 1);
                     assert_eq!(timeline.current.host, timeline.seed - 1);
                     assert_eq!(timeline.next.sample, timeline.seed - 1);
@@ -200,7 +248,8 @@ mod tests {
             });
             for seed in 2..2_000_000u64 {
                 let at = Segment { sample: seed - 1, host: seed - 1, ticks_per_frame: TPF };
-                clock.publish(Timeline { current: at, next: at, seed });
+                let state = clock.prepare(clock.state.load(Relaxed), Timeline { current: at, next: at, seed });
+                clock.state.store(state, Release);
             }
             done.store(true, Relaxed);
         });

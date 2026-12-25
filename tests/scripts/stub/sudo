@@ -1,0 +1,11 @@
+#!/bin/bash
+# never reaches the real system: only file commands, only inside $ROOT
+echo "$*" >> "$ROOT/calls"
+[[ "$1" == -A ]] && shift
+for a in "$@"; do case "$a" in /Library/*|/usr/local/*) echo "ESCAPE $a" >&2; exit 99;; esac; done
+case "$1" in
+ rm|cp|mkdir|chmod) exec "$@" ;;
+ install) shift; a=(); while [[ $# -gt 0 ]]; do case "$1" in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; exec /usr/bin/install "${a[@]}" ;;
+ chown|killall|launchctl) exit 0 ;;
+ *) echo "blocked $1" >&2; exit 98 ;;
+esac

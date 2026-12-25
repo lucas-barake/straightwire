@@ -1,0 +1,3 @@
+#!/bin/bash
+# coreaudiod has a new process every time
+echo $RANDOM$RANDOM

@@ -13,6 +13,8 @@ unsafe extern "C" {
 }
 
 const PLUGIN: u32 = 1;
+/// launchd, which stands in for the agent: a client that is not an ordinary app.
+const PRIVILEGED: i32 = 1;
 const OBJECTS: [u32; 4] = [1, 2, 3, 4];
 
 static REQUESTED: AtomicU64 = AtomicU64::new(0);
@@ -47,6 +49,14 @@ static HOST: HostInterface = HostInterface {
 struct Plugin {
     driver: DriverRef,
     _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        while self.stop() == 0 {}
+        ((unsafe { &**self.driver }).perform_configuration_change)(self.driver, 2, 48_000, null_mut());
+        self.set(2, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 1"));
+    }
 }
 
 fn at(selector: u32, scope: u32) -> PropertyAddress {
@@ -135,7 +145,7 @@ impl Plugin {
             ((**self.driver).set_property_data)(
                 self.driver,
                 object,
-                0,
+                PRIVILEGED,
                 &address,
                 0,
                 null(),
@@ -165,8 +175,13 @@ impl Plugin {
         let direction = if operation == OPERATION_READ_INPUT { scope::INPUT } else { scope::OUTPUT };
         let stream = self.get(self.device(), at(selector::STREAMS, direction));
         let mut cycle = CycleInfo::default();
-        cycle.input_time.sample_time = start;
-        cycle.output_time.sample_time = start;
+        let (used, unused) = if operation == OPERATION_READ_INPUT {
+            (&mut cycle.input_time, &mut cycle.output_time)
+        } else {
+            (&mut cycle.output_time, &mut cycle.input_time)
+        };
+        used.sample_time = start;
+        unused.sample_time = start + 4096.0;
         unsafe {
             ((**self.driver).do_io_operation)(
                 self.driver,
@@ -195,8 +210,27 @@ fn every_property_answers_consistently() {
                     Ok(size) => {
                         assert!(plugin.has(object, address));
                         assert_eq!(plugin.get_with(object, address, None, size).unwrap().len(), size);
-                        if let Ok(short) = plugin.get_with(object, address, None, size.saturating_sub(1)) {
-                            assert!(short.len() <= size.saturating_sub(1));
+                        let element = match *selector {
+                            selector::AVAILABLE_RATES => Some(16),
+                            selector::VIRTUAL_FORMATS | selector::PHYSICAL_FORMATS => Some(56),
+                            selector::CUSTOM_PROPERTIES => Some(12),
+                            selector::OWNED_OBJECTS
+                            | selector::CONTROL_LIST
+                            | selector::DEVICES
+                            | selector::BOXES
+                            | selector::CLOCK_DEVICES
+                            | selector::RELATED_DEVICES
+                            | selector::STREAMS
+                            | selector::STEREO_CHANNELS
+                            | selector::CHANNEL_LAYOUT => Some(4),
+                            _ => None,
+                        };
+                        let short = plugin.get_with(object, address, None, size.saturating_sub(1));
+                        match element {
+                            Some(element) => {
+                                assert_eq!(short.unwrap().len(), size.saturating_sub(1) / element * element)
+                            }
+                            None => assert_eq!(short, Err(error::BAD_SIZE)),
                         }
                         found += 1;
                     }
@@ -351,13 +385,118 @@ fn the_clock_takes_a_measured_rate_and_refuses_nonsense() {
         plugin.text(device, selector::STRAIGHTWIRE_CLOCK).rsplit(' ').next().unwrap().parse().unwrap()
     };
     let nominal = host_ticks_per_second() / 48_000.0;
-    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 0.99996")), 0);
+    let measured = |plugin: &Plugin| (ticks(plugin) - nominal / 0.99996).abs() < 1e-6;
     plugin.start();
-    assert!((ticks(&plugin) - nominal / 0.99996).abs() < 1e-6);
+    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 0.99996")), 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !measured(&plugin) {
+        assert!(std::time::Instant::now() < deadline, "the running clock never took the rate");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     for bad in ["48000 0.5", "48000 NaN", "48000 inf", "", "fast", "0.99996", "12345 1", "48000 1 1"] {
         assert_ne!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring(bad)), 0, "{bad:?} was accepted");
     }
     assert_ne!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, null::<c_void>()), 0);
     assert_eq!(plugin.stop(), 0);
-    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 1")), 0);
+    plugin.start();
+    assert!(measured(&plugin), "a refused rate was kept");
+    assert_eq!(plugin.stop(), 0);
+}
+
+#[test]
+fn only_the_agent_may_write_the_clock() {
+    let plugin = Plugin::load();
+    let device = plugin.device();
+    let write_as = |client: i32, text: &str| unsafe {
+        let value = cfstring(text);
+        ((**plugin.driver).set_property_data)(
+            plugin.driver,
+            device,
+            client,
+            &at(selector::STRAIGHTWIRE_CLOCK, scope::GLOBAL),
+            0,
+            null(),
+            8,
+            (&raw const value).cast(),
+        )
+    };
+    assert_ne!(unsafe { libc_getuid() }, 0, "this test plays an ordinary app");
+    let app = std::process::id() as i32;
+    REQUESTED.store(0, SeqCst);
+    let before = plugin.text(device, selector::STRAIGHTWIRE_CLOCK);
+    let rate_of = |text: &str| text.rsplit(' ').next().unwrap().to_owned();
+    plugin.start();
+    let status = write_as(app, "192000 1.0005");
+    let after = plugin.text(device, selector::STRAIGHTWIRE_CLOCK);
+    plugin.stop();
+    assert_eq!(REQUESTED.load(SeqCst), 0, "an ordinary app made the host restart the device (status {status})");
+    assert_ne!(status, 0);
+    assert_eq!(rate_of(&after), rate_of(&before));
+}
+
+unsafe extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+}
+
+#[test]
+fn crafted_property_calls_stay_inside_their_buffers() {
+    let plugin = Plugin::load();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut selectors = ALL_SELECTORS.to_vec();
+    selectors.extend([selector::UID_TO_DEVICE, selector::UID_TO_BOX, selector::UID_TO_CLOCK_DEVICE, 0, u32::MAX]);
+    let number = unsafe { CFUUIDCreateFromUUIDBytes(null(), PLUGIN_TYPE) };
+    let long = cfstring(&"9".repeat(5000));
+    for object in [0, 1, 2, 3, 4, 5, u32::MAX] {
+        for selector in &selectors {
+            for scope in [scope::GLOBAL, scope::INPUT, scope::OUTPUT, 0, u32::MAX] {
+                for size in 0..=80usize {
+                    let address = PropertyAddress { selector: *selector, scope, element: next() as u32 };
+                    let mut out = vec![0u8; size].into_boxed_slice();
+                    let mut written = 0;
+                    for qualifier in [null(), number, long] {
+                        let status = unsafe {
+                            ((**plugin.driver).get_property_data)(
+                                plugin.driver,
+                                object,
+                                0,
+                                &address,
+                                8,
+                                (&raw const qualifier).cast(),
+                                size as u32,
+                                &mut written,
+                                out.as_mut_ptr().cast(),
+                            )
+                        };
+                        assert!(status != 0 || written as usize <= size);
+                    }
+                    if *selector == selector::STRAIGHTWIRE_CLOCK && object == 2 && size >= 8 {
+                        for value in [number, long, null()] {
+                            assert_ne!(plugin.set(2, *selector, value), 0);
+                        }
+                        continue;
+                    }
+                    let input: Box<[u8]> = (0..size).map(|_| next() as u8).collect();
+                    unsafe {
+                        ((**plugin.driver).set_property_data)(
+                            plugin.driver,
+                            object,
+                            0,
+                            &address,
+                            0,
+                            null(),
+                            size as u32,
+                            input.as_ptr().cast(),
+                        )
+                    };
+                }
+            }
+        }
+    }
 }

@@ -83,6 +83,9 @@ impl Ring {
         self.valid_from.store(EMPTY, Release);
         self.claimed_end.store(EMPTY, Release);
         self.read_end.store(EMPTY, Release);
+        // Also gives a new ring its memory pages, so the audio thread does not
+        // stop to fault them in.
+        self.slots.iter().for_each(|slot| slot.store(0, Relaxed));
     }
 
     /// `frames` must not be longer than the ring.
@@ -255,16 +258,19 @@ mod tests {
         let ring = Ring::new();
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
-            for behind in [0, 512, RING_FRAMES - 300] {
+            for behind in [64, 512, RING_FRAMES - 300] {
                 let (ring, done) = (&ring, &done);
                 scope.spawn(move || {
                     let mut out = vec![[0.0; 2]; 256];
                     while !done.load(Relaxed) {
-                        let start = ring.write_end.load(Relaxed).max(0) - behind;
+                        let seen = ring.write_end.load(Acquire).max(0);
+                        let start = seen - behind;
                         ring.read(start, &mut out);
+                        fence(Acquire);
+                        let kept = (ring.claimed_end.load(Relaxed).saturating_sub(RING_FRAMES)).max(0)..seen;
                         for (n, frame) in (start..).zip(&out) {
                             let expected = [(n & 0xffff) as f32 + 1.0, -((n & 0xffff) as f32)];
-                            assert!(*frame == expected || *frame == [0.0; 2], "{n}: {frame:?}");
+                            assert!(*frame == expected || (!kept.contains(&n) && *frame == [0.0; 2]), "{n}: {frame:?}");
                         }
                     }
                 });

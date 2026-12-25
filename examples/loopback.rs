@@ -7,7 +7,7 @@
 //!     loopback <device uid> <seconds> <buffer frames> <report file>
 
 use std::ffi::c_void;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::ptr::null;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -148,7 +148,7 @@ fn find(uid: &str) -> ObjectId {
     device
 }
 
-fn run(uid: &str, buffer: u32, callback: Callback, seconds: u64) {
+fn run(uid: &str, buffer: u32, callback: Callback, wait: impl FnOnce()) {
     let device = find(uid);
     let address = PropertyAddress::new(selector::BUFFER_FRAMES, scope::GLOBAL);
     unsafe {
@@ -156,7 +156,7 @@ fn run(uid: &str, buffer: u32, callback: Callback, seconds: u64) {
         let mut id = null();
         assert_eq!(AudioDeviceCreateIOProcID(device, callback, std::ptr::null_mut(), &mut id), 0);
         assert_eq!(AudioDeviceStart(device, id), 0);
-        std::thread::sleep(Duration::from_secs(seconds));
+        wait();
         AudioDeviceStop(device, id);
     }
 }
@@ -165,12 +165,19 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["play", uid, buffer] => run(uid, buffer.parse().unwrap(), play, 86_400),
+        ["play", uid, buffer] => run(uid, buffer.parse().unwrap(), play, || {
+            // The recorder holds the other end, so this returns when it dies.
+            _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        }),
         [uid, seconds, buffer, report] => {
-            let mut player: Child =
-                Command::new(std::env::current_exe().unwrap()).args(["play", uid, buffer]).spawn().unwrap();
+            let length = Duration::from_secs(seconds.parse().unwrap());
+            let mut player: Child = Command::new(std::env::current_exe().unwrap())
+                .args(["play", uid, buffer])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
             std::thread::sleep(Duration::from_secs(1));
-            run(uid, buffer.parse().unwrap(), record, seconds.parse().unwrap());
+            run(uid, buffer.parse().unwrap(), record, || std::thread::sleep(length));
             player.kill().unwrap();
             player.wait().unwrap();
             let count = |counter: &AtomicU64| counter.load(Relaxed);
