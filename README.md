@@ -21,7 +21,7 @@ Straightwire's agent compares the two clocks every two seconds and sets the virt
 - **One app cannot disturb the others.** Changing a device's sample rate restarts it for everyone. Apps are only offered the rate Straightwire already runs at, and only the agent changes it, to match your interface.
 - **It can stay your default input.** With `--default-input`, the agent puts Straightwire back whenever another device takes over.
 
-What is not different: at rest BlackHole is bit exact too, and copying audio costs both about the same, under 0.2 µs per 512 frames.
+What is not different: at rest BlackHole is bit exact too, and copying audio costs both about the same, around 0.2 µs per 512 frames.
 
 ## Install
 
