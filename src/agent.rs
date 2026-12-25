@@ -118,6 +118,10 @@ impl Agent {
 
     fn follow(&mut self, device: ObjectId, source: ObjectId) -> Result<(), Box<dyn Error>> {
         let rates = (hal::nominal_rate(source)?, hal::nominal_rate(device)?);
+        if rates.0 != rates.1 {
+            hal::set_text(device, selector::STRAIGHTWIRE_CLOCK, &format!("{} 1", rates.0))?;
+            eprintln!("changing from {} Hz to {} Hz", rates.1, rates.0);
+        }
         let timeline = hal::text(device, selector::STRAIGHTWIRE_CLOCK)?;
         let mut fields = timeline.split(' ');
         let mut field = || fields.next().ok_or("unreadable Straightwire clock");
@@ -146,7 +150,7 @@ impl Agent {
             };
             match following.follower.step(reading) {
                 Step::Locked { scalar, error_seconds } => {
-                    hal::set_text(device, selector::STRAIGHTWIRE_CLOCK, &scalar.to_string())?;
+                    hal::set_text(device, selector::STRAIGHTWIRE_CLOCK, &format!("{} {scalar}", rates.0))?;
                     if std::env::var_os("STRAIGHTWIRE_TRACE").is_some() {
                         eprintln!("{:+.2} ppm, {:+.1} us apart", (scalar - 1.0) * 1e6, error_seconds * 1e6);
                     }

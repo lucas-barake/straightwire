@@ -308,23 +308,39 @@ fn a_second_client_does_not_disturb_the_first() {
 }
 
 #[test]
-fn the_sample_rate_changes_only_when_the_host_says_so() {
+fn apps_that_skip_virtual_devices_still_list_it() {
     let plugin = Plugin::load();
-    let perform = |rate: u64| {
-        ((unsafe { &**plugin.driver }).perform_configuration_change)(plugin.driver, plugin.device(), rate, null_mut())
-    };
-    assert_eq!(plugin.set(plugin.device(), selector::NOMINAL_RATE, 96_000.0f64), 0);
-    assert_eq!(REQUESTED.load(SeqCst), 96_000);
-    assert_eq!(plugin.rate(), 48_000.0);
-    assert_eq!(perform(96_000), 0);
-    assert_eq!(plugin.rate(), 96_000.0);
-    assert_eq!(plugin.set(3, selector::PHYSICAL_FORMAT, StreamFormat::stereo_float(48_000.0)), 0);
-    assert_eq!(perform(REQUESTED.load(SeqCst)), 0);
-    assert_eq!(plugin.rate(), 48_000.0);
+    assert_eq!(plugin.u32(plugin.device(), selector::TRANSPORT), fourcc(b"usb "));
+}
 
-    assert_eq!(plugin.set(plugin.device(), selector::NOMINAL_RATE, 12_345.0f64), error::UNSUPPORTED_FORMAT);
+#[test]
+fn an_app_cannot_change_the_sample_rate_but_the_agent_can() {
+    let plugin = Plugin::load();
+    let device = plugin.device();
+    let offered = |plugin: &Plugin| plugin.get(device, at(selector::AVAILABLE_RATES, scope::GLOBAL));
+    let only = |rate: f64| [rate.to_ne_bytes(), rate.to_ne_bytes()].concat();
+    let perform = |rate: u64| {
+        ((unsafe { &**plugin.driver }).perform_configuration_change)(plugin.driver, device, rate, null_mut())
+    };
+    REQUESTED.store(0, SeqCst);
+
+    assert_eq!(offered(&plugin), only(48_000.0));
+    assert_eq!(plugin.set(device, selector::NOMINAL_RATE, 48_000.0f64), 0);
+    assert_eq!(plugin.set(device, selector::NOMINAL_RATE, 44_100.0f64), error::UNSUPPORTED_FORMAT);
+    let other = StreamFormat::stereo_float(44_100.0);
+    assert_eq!(plugin.set(3, selector::PHYSICAL_FORMAT, other), error::UNSUPPORTED_FORMAT);
     let mono = StreamFormat { channels_per_frame: 1, ..StreamFormat::stereo_float(48_000.0) };
     assert_eq!(plugin.set(3, selector::VIRTUAL_FORMAT, mono), error::UNSUPPORTED_FORMAT);
+    assert_eq!(REQUESTED.load(SeqCst), 0);
+
+    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("96000 0.99996")), 0);
+    assert_eq!(REQUESTED.load(SeqCst), 96_000);
+    assert_eq!(plugin.rate(), 48_000.0, "the rate waits for the host to stop IO");
+    assert_eq!(perform(96_000), 0);
+    assert_eq!(plugin.rate(), 96_000.0);
+    assert_eq!(offered(&plugin), only(96_000.0));
+    assert_eq!(perform(48_000), 0);
+    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 1")), 0);
 }
 
 #[test]
@@ -335,13 +351,13 @@ fn the_clock_takes_a_measured_rate_and_refuses_nonsense() {
         plugin.text(device, selector::STRAIGHTWIRE_CLOCK).rsplit(' ').next().unwrap().parse().unwrap()
     };
     let nominal = host_ticks_per_second() / 48_000.0;
-    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("0.99996")), 0);
+    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 0.99996")), 0);
     plugin.start();
     assert!((ticks(&plugin) - nominal / 0.99996).abs() < 1e-6);
-    for bad in ["0.5", "NaN", "inf", "", "fast"] {
+    for bad in ["48000 0.5", "48000 NaN", "48000 inf", "", "fast", "0.99996", "12345 1", "48000 1 1"] {
         assert_ne!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring(bad)), 0, "{bad:?} was accepted");
     }
     assert_ne!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, null::<c_void>()), 0);
     assert_eq!(plugin.stop(), 0);
-    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("1")), 0);
+    assert_eq!(plugin.set(device, selector::STRAIGHTWIRE_CLOCK, cfstring("48000 1")), 0);
 }

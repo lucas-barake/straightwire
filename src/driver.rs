@@ -13,7 +13,7 @@ pub const DEVICE_NAME: &str = "Straightwire";
 const BUNDLE_ID: &str = "dev.lucasbarake.straightwire";
 const MANUFACTURER: &str = "Straightwire";
 
-pub const RATES: [f64; 4] = [44_100.0, 48_000.0, 88_200.0, 96_000.0];
+pub const RATES: [f64; 6] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0];
 
 /// Crystal oscillators stay well inside this. A larger correction means the
 /// measurement was wrong, not the clock.
@@ -60,14 +60,25 @@ impl Driver {
         self.config.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// CoreAudio stops IO, calls `perform_configuration_change`, and starts it again.
-    fn request_rate(&self, rate: f64) -> Result<(), OSStatus> {
+    /// An app that switched the rate would restart the device for every other
+    /// app too, so apps are only offered the rate it already has.
+    fn accept_rate(&self, rate: f64) -> Result<(), OSStatus> {
+        if self.config().nominal_rate == rate { Ok(()) } else { Err(error::UNSUPPORTED_FORMAT) }
+    }
+
+    /// Takes `nominal_rate rate_scalar` from the agent.
+    fn set_clock(&self, text: &str) -> Result<(), OSStatus> {
+        let (rate, scalar) = text.split_once(' ').ok_or(error::ILLEGAL)?;
+        let rate: f64 = rate.parse().map_err(|_| error::ILLEGAL)?;
+        let scalar: f64 = scalar.parse().map_err(|_| error::ILLEGAL)?;
         if !RATES.contains(&rate) {
             return Err(error::UNSUPPORTED_FORMAT);
         }
-        if self.config().nominal_rate == rate {
+        self.set_rate_scalar(scalar)?;
+        if self.accept_rate(rate).is_ok() {
             return Ok(());
         }
+        // CoreAudio stops IO, calls `perform_configuration_change`, and starts it again.
         let host = unsafe { self.host.load(Acquire).as_ref() }.ok_or(error::ILLEGAL)?;
         match (host.request_configuration_change)(host, DEVICE, rate as u64, std::ptr::null_mut()) {
             0 => Ok(()),
@@ -174,14 +185,17 @@ fn device_property(address: &PropertyAddress) -> Option<Value> {
         OWNED_OBJECTS | STREAMS => Value::U32s(streams()),
         CONTROL_LIST => Value::U32s(vec![]),
         RELATED_DEVICES => Value::U32s(vec![DEVICE]),
-        TRANSPORT => Value::U32(TRANSPORT_VIRTUAL),
+        // WhatsApp, for one, leaves devices that say they are virtual out of its
+        // list and falls back to the hardware microphone.
+        TRANSPORT => Value::U32(TRANSPORT_USB),
         CLOCK_DOMAIN | LATENCY | SAFETY_OFFSET | IS_HIDDEN => Value::U32(0),
         IS_ALIVE | CLOCK_IS_STABLE | CAN_BE_DEFAULT => Value::U32(1),
         CAN_BE_SYSTEM_DEFAULT => Value::U32(0),
         IS_RUNNING => Value::U32((driver.config().clients > 0).into()),
         NOMINAL_RATE => Value::F64(driver.config().nominal_rate),
         AVAILABLE_RATES => {
-            Value::Ranges(RATES.iter().map(|rate| ValueRange { minimum: *rate, maximum: *rate }).collect())
+            let rate = driver.config().nominal_rate;
+            Value::Ranges(vec![ValueRange { minimum: rate, maximum: rate }])
         }
         STEREO_CHANNELS if address.scope != scope::GLOBAL => Value::U32s(vec![1, 2]),
         // An AudioChannelLayout that is only a tag still has room for one
@@ -201,8 +215,8 @@ fn device_property(address: &PropertyAddress) -> Option<Value> {
         STRAIGHTWIRE_STATS => {
             let stats = driver.ring.stats();
             Value::Text(format!(
-                "{} {} {} {}",
-                stats.frames_written, stats.frames_read, stats.short_reads, stats.write_gaps
+                "{} {} {} {} {}",
+                stats.frames_written, stats.frames_read, stats.short_reads, stats.write_gaps, stats.late_writes
             ))
         }
         _ => return None,
@@ -222,15 +236,13 @@ fn stream_property(stream: ObjectId, address: &PropertyAddress) -> Option<Value>
         TERMINAL_TYPE => Value::U32(if is_input { TERMINAL_MICROPHONE } else { TERMINAL_LINE }),
         LATENCY => Value::U32(0),
         VIRTUAL_FORMAT | PHYSICAL_FORMAT => Value::Format(StreamFormat::stereo_float(DRIVER.config().nominal_rate)),
-        VIRTUAL_FORMATS | PHYSICAL_FORMATS => Value::Formats(
-            RATES
-                .iter()
-                .map(|rate| RangedFormat {
-                    format: StreamFormat::stereo_float(*rate),
-                    range: ValueRange { minimum: *rate, maximum: *rate },
-                })
-                .collect(),
-        ),
+        VIRTUAL_FORMATS | PHYSICAL_FORMATS => {
+            let rate = DRIVER.config().nominal_rate;
+            Value::Formats(vec![RangedFormat {
+                format: StreamFormat::stereo_float(rate),
+                range: ValueRange { minimum: rate, maximum: rate },
+            }])
+        }
         _ => return None,
     })
 }
@@ -330,17 +342,14 @@ unsafe extern "C" fn set_property_data(
             return Err(error::UNSUPPORTED);
         }
         match address.selector {
-            selector::NOMINAL_RATE => DRIVER.request_rate(read(size, data)?),
-            selector::STRAIGHTWIRE_CLOCK => {
-                let scalar = string_from_cf(read(size, data)?).and_then(|text| text.parse().ok());
-                DRIVER.set_rate_scalar(scalar.ok_or(error::ILLEGAL)?)
-            }
+            selector::NOMINAL_RATE => DRIVER.accept_rate(read(size, data)?),
+            selector::STRAIGHTWIRE_CLOCK => DRIVER.set_clock(&string_from_cf(read(size, data)?).ok_or(error::ILLEGAL)?),
             _ => {
                 let format: StreamFormat = read(size, data)?;
                 if format != StreamFormat::stereo_float(format.sample_rate) {
                     return Err(error::UNSUPPORTED_FORMAT);
                 }
-                DRIVER.request_rate(format.sample_rate)
+                DRIVER.accept_rate(format.sample_rate)
             }
         }
     }))

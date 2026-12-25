@@ -24,6 +24,8 @@ pub struct Stats {
     pub short_reads: u64,
     /// Times the writer skipped ahead and left frames that were never written.
     pub write_gaps: u64,
+    /// Blocks written after a reader had already played silence in their place.
+    pub late_writes: u64,
 }
 
 #[derive(Default)]
@@ -32,6 +34,7 @@ struct Counters {
     frames_read: AtomicU64,
     short_reads: AtomicU64,
     write_gaps: AtomicU64,
+    late_writes: AtomicU64,
 }
 
 pub struct Ring {
@@ -43,6 +46,8 @@ pub struct Ring {
     /// Where `write_end` will be once the write in progress finishes. Slots up
     /// to here may already have been reused.
     claimed_end: AtomicI64,
+    /// The furthest any reader has got.
+    read_end: AtomicI64,
     counters: Counters,
 }
 
@@ -59,6 +64,7 @@ impl Ring {
             valid_from: AtomicI64::new(EMPTY),
             write_end: AtomicI64::new(EMPTY),
             claimed_end: AtomicI64::new(EMPTY),
+            read_end: AtomicI64::new(EMPTY),
             counters: Counters::default(),
         }
     }
@@ -76,6 +82,7 @@ impl Ring {
         self.write_end.store(EMPTY, Release);
         self.valid_from.store(EMPTY, Release);
         self.claimed_end.store(EMPTY, Release);
+        self.read_end.store(EMPTY, Release);
     }
 
     /// `frames` must not be longer than the ring.
@@ -99,6 +106,9 @@ impl Ring {
             for (slot, frame) in slots.iter().zip(frames) {
                 slot.store(pack(*frame), Relaxed);
             }
+        }
+        if start < self.read_end.load(Relaxed) {
+            self.counters.late_writes.fetch_add(1, Relaxed);
         }
         if end > previous_end {
             self.write_end.store(end, Release);
@@ -131,6 +141,7 @@ impl Ring {
         let lapped = self.claimed_end.load(Relaxed).saturating_sub(RING_FRAMES).clamp(start, end);
         out[..index(lapped)].fill([0.0; 2]);
 
+        self.read_end.fetch_max(end, Relaxed);
         if start < write_end && write_end < end {
             self.counters.short_reads.fetch_add(1, Relaxed);
         }
@@ -143,6 +154,7 @@ impl Ring {
             frames_read: self.counters.frames_read.load(Relaxed),
             short_reads: self.counters.short_reads.load(Relaxed),
             write_gaps: self.counters.write_gaps.load(Relaxed),
+            late_writes: self.counters.late_writes.load(Relaxed),
         }
     }
 }
@@ -185,6 +197,22 @@ mod tests {
 
         ring.write(500, &tone(500..1000));
         assert_eq!(read(&ring, 400, 512), tone(400..912));
+    }
+
+    #[test]
+    fn a_block_that_comes_after_it_was_read_is_counted() {
+        let ring = Ring::new();
+        ring.write(0, &tone(0..512));
+        read(&ring, 0, 512);
+        assert_eq!(ring.stats().late_writes, 0);
+        read(&ring, 512, 512);
+        ring.write(512, &tone(512..1024));
+        assert_eq!(ring.stats().late_writes, 1);
+        ring.write(1024, &tone(1024..1536));
+        assert_eq!(ring.stats().late_writes, 1);
+        ring.reset();
+        ring.write(0, &tone(0..512));
+        assert_eq!(ring.stats().late_writes, 1);
     }
 
     #[test]

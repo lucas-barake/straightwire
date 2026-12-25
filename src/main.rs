@@ -51,7 +51,7 @@ fn status() -> Result<(), Box<dyn Error>> {
     let running = hal::number(device, selector::IS_RUNNING_SOMEWHERE)? != 0;
     let stats = hal::text(device, selector::STRAIGHTWIRE_STATS)?;
     let stats: Vec<&str> = stats.split(' ').collect();
-    let [written, read, short, gaps] = stats[..] else { return Err("unreadable counters".into()) };
+    let [written, read, short, gaps, late] = stats[..] else { return Err("unreadable counters".into()) };
 
     println!("in use         {}", if running { "yes" } else { "no" });
     println!("default input  {}", if hal::default_input()? == device { "yes" } else { "no" });
@@ -66,5 +66,6 @@ fn status() -> Result<(), Box<dyn Error>> {
     println!("read           {read} frames");
     println!("short reads    {short}");
     println!("write gaps     {gaps}");
+    println!("late writes    {late}");
     Ok(())
 }

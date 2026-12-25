@@ -65,9 +65,10 @@ pub mod selector {
     pub const SERVICE_RESTARTED: u32 = fourcc(b"srst");
 
     /// Straightwire's own. Reads as `seed sample host_time ticks_per_frame`;
-    /// written as the true rate over the nominal rate.
+    /// written as `nominal_rate scalar`, where scalar is the
+    /// true rate over the nominal rate.
     pub const STRAIGHTWIRE_CLOCK: u32 = fourcc(b"swck");
-    /// Straightwire's own. Reads as `frames_written frames_read short_reads write_gaps`.
+    /// Straightwire's own. Reads as `frames_written frames_read short_reads write_gaps late_writes`.
     pub const STRAIGHTWIRE_STATS: u32 = fourcc(b"swst");
 }
 
@@ -96,7 +97,7 @@ pub mod error {
     pub const UNSUPPORTED_FORMAT: OSStatus = fourcc(b"!dat") as OSStatus;
 }
 
-pub const TRANSPORT_VIRTUAL: u32 = fourcc(b"virt");
+pub const TRANSPORT_USB: u32 = fourcc(b"usb ");
 pub const CLOCK_ALGORITHM_RAW: u32 = fourcc(b"raww");
 pub const TERMINAL_MICROPHONE: u32 = fourcc(b"micr");
 pub const TERMINAL_LINE: u32 = fourcc(b"line");

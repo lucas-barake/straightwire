@@ -17,6 +17,8 @@ Straightwire's agent compares the two clocks every two seconds and sets the virt
 - **No volume and no mute.** BlackHole has both, and an app or a keyboard key can leave the device quiet or silent. Straightwire has nothing to change.
 - **No locks on the audio thread.** The ring buffer and the clock are both read without waiting for another thread.
 - **Missing audio costs only what is missing.** If a block arrives incomplete, the frames that did arrive are played.
+- **Apps that hide virtual devices still list it.** WhatsApp, for one, skips any device that calls itself virtual and uses the hardware mic instead. Straightwire reports itself as USB.
+- **One app cannot disturb the others.** Changing a device's sample rate restarts it for everyone. Apps are only offered the rate Straightwire already runs at, and only the agent changes it, to match your interface.
 - **It can stay your default input.** With `--default-input`, the agent puts Straightwire back whenever another device takes over.
 
 What is not different: at rest BlackHole is bit exact too, and copying audio costs both about the same, under 0.2 µs per 512 frames.
@@ -33,6 +35,8 @@ scripts/install.sh --follow "<UID of your interface>" --default-input
 
 `--follow` names the device whose clock to match. Leave it out to use the current default input. Installing asks for an administrator password and restarts coreaudiod, so sound cuts out for a moment.
 
+With `--default-input` you cannot pick another default microphone while the agent runs, and apps that use the default hear silence when nothing is playing into Straightwire, such as when OBS is closed. To turn it off, run `scripts/install.sh` again without the option.
+
 In OBS, choose Straightwire under Settings, Audio, Advanced, Monitoring Device. Then set your mic to Monitor and Output in Advanced Audio Properties.
 
 macOS has no way to hide a microphone from other apps. An app that was told to use one by name keeps using it until you change that app's own setting.
@@ -45,7 +49,7 @@ macOS has no way to hide a microphone from other apps. An app that was told to u
 straightwire status
 ```
 
-This shows the rate the device is running at and counts any audio that was late or missing.
+This shows the rate the device is running at and counts blocks that arrived incomplete, late or with a gap before them. Those counts cover the path through Straightwire only. If the app playing into it goes quiet, that is silence like any other.
 
 ```sh
 cargo test
@@ -63,7 +67,7 @@ This loads a compiled driver directly and measures how it handles late audio and
 
 ## Limits
 
-Stereo, 32-bit float, at 44.1, 48, 88.2 or 96 kHz. One device.
+One stereo device, 32-bit float. It runs at your interface's sample rate, from 44.1 to 192 kHz.
 
 ## Licence
 
