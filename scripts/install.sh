@@ -29,6 +29,8 @@ fi
 # Lets a script supply the password through SUDO_ASKPASS.
 as_root() { sudo ${SUDO_ASKPASS:+-A} "$@"; }
 
+as_root launchctl bootout system/dev.lucasbarake.straightwire 2>/dev/null || true
+
 driver=/Library/Audio/Plug-Ins/HAL/Straightwire.driver
 as_root rm -rf "$driver"
 as_root cp -R build/Straightwire.driver "$driver"
@@ -43,14 +45,17 @@ for _ in $(seq 1 30); do
 done
 /usr/local/bin/straightwire status >/dev/null
 
+# A service, not a login item: macOS asks for microphone permission when a
+# program in someone's session starts a device that has a microphone, even only
+# to read its clock, and every app's audio waits until the question is answered.
 label=dev.lucasbarake.straightwire
-agent=~/Library/LaunchAgents/$label.plist
-mkdir -p ~/Library/LaunchAgents
-cp "bundle/$label.plist" "$agent"
-plutil -insert ProgramArguments -string "$follow" -append "$agent"
-[[ -z "$default_input" ]] || plutil -insert ProgramArguments -string --default-input -append "$agent"
-plutil -insert StandardErrorPath -string ~/Library/Logs/straightwire.log "$agent"
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$agent"
+service=$(mktemp)
+trap 'rm -f "$service"' EXIT
+cp "bundle/$label.plist" "$service"
+plutil -insert ProgramArguments -string "$follow" -append "$service"
+[[ -z "$default_input" ]] || plutil -insert ProgramArguments -string --default-input -append "$service"
+as_root install -o nobody -g wheel -m 644 /dev/null /Library/Logs/straightwire.log
+as_root install -o root -g wheel -m 644 "$service" "/Library/LaunchDaemons/$label.plist"
+as_root launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
 
 echo "Straightwire is installed and follows $follow."

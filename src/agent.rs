@@ -1,6 +1,6 @@
-//! Runs in the user's session. Does nothing until CoreAudio reports a change,
-//! except while Straightwire is in use, when it compares two clocks every
-//! two seconds.
+//! Runs as a system service without privileges. Does nothing until CoreAudio
+//! reports a change, except while Straightwire is in use, when it compares two
+//! clocks every two seconds.
 
 use std::error::Error;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};

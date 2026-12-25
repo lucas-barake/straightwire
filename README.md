@@ -10,7 +10,7 @@ A virtual device has no hardware, so it normally counts time with the Mac's own 
 
 An app that reads the interface and plays into the virtual device is handed slightly fewer samples than the device asks for. Its buffer drains, runs dry, and you hear a hole. Then it fills up and starts draining again.
 
-Straightwire's agent compares the two clocks every two seconds and sets the virtual device to the interface's real speed, correcting any offset that has built up. It reads the interface's clock without opening its microphone, so it never shows up as an app using the mic. Nothing is resampled. The device simply asks for samples at the rate they really arrive.
+Straightwire's agent compares the two clocks every two seconds and sets the virtual device to the interface's real speed, correcting any offset that has built up. It reads the interface's clock without opening its microphone, so it never shows up as an app using the mic. It runs as a system service under the unprivileged `nobody` account. Nothing is resampled. The device simply asks for samples at the rate they really arrive.
 
 ## What else is different
 
@@ -42,6 +42,15 @@ In OBS, choose Straightwire under Settings, Audio, Advanced, Monitoring Device. 
 macOS has no way to hide a microphone from other apps. An app that was told to use one by name keeps using it until you change that app's own setting.
 
 `scripts/uninstall.sh` removes everything.
+
+### If all sound hangs after installing
+
+On a Mac with macOS 27.2.1, every restart of coreaudiod made Apple's `AirPlayXPCHelper` register its AirPlay driver twice as many times as the restart before. The first few are harmless. By the tenth there were thousands, coreaudiod spent minutes working through them, and every app's audio waited. It matters when you install several times in a row. Rebooting clears it, and so does this, which ends any AirPlay session:
+
+```sh
+sudo killall -9 AirPlayXPCHelper
+sudo killall coreaudiod
+```
 
 ## Checking it
 

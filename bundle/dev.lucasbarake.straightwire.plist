@@ -10,6 +10,12 @@
 		<string>agent</string>
 		<string>--follow</string>
 	</array>
+	<key>UserName</key>
+	<string>nobody</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/straightwire.log</string>
 	<key>KeepAlive</key>
 	<true/>
 	<key>ProcessType</key>
