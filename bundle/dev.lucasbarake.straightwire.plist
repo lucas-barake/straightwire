@@ -18,8 +18,10 @@
 	<string>/Library/Logs/straightwire.log</string>
 	<key>KeepAlive</key>
 	<true/>
+	<!-- Background keeps the audio thread off real time priority. It then misses its
+	     turn on a busy Mac, and the followed device logs overloads and clock resets. -->
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 	<key>ThrottleInterval</key>
 	<integer>2</integer>
 </dict>

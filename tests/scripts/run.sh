@@ -30,6 +30,7 @@ expect() {
 fresh
 install --follow AppleUSB:MOTU:M2 --default-input
 expect "a first install" "$? $(driver) $(argument 3) $(argument 4)" "0 driver 1 AppleUSB:MOTU:M2 --default-input"
+expect "the agent keeps up with the audio device on a busy Mac" "$(plutil -extract ProcessType raw "$ROOT/Library/LaunchDaemons/$label.plist")" "Interactive"
 echo 2 > VERSION
 install --follow AppleUSB:MOTU:M2
 expect "an upgrade installs the new source" "$? $(driver)" "0 driver 2"
